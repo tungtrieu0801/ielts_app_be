@@ -22,6 +22,7 @@ import translationRoutes from "./routes/translation.routes.js";
 import synonymRoutes from "./routes/synonym.routes.js";
 import connectDB from "./config/db.js";
 import ChatMessage from "./models/ChatMessage.js";
+import { ensureStudyConfigMigration } from "./utils/migrateStudyConfig.js";
 
 import path from "path";
 import { fileURLToPath } from "url";
@@ -85,6 +86,7 @@ const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
     await connectDB();
+    await ensureStudyConfigMigration();
     httpServer.listen(PORT, () => {
         console.log(`✅ Server running on port ${PORT}`);
     });

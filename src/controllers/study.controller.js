@@ -4,6 +4,7 @@ import WordSet from "../models/WordSet.js";
 import UserCard from "../models/UserCard.js";
 import User from "../models/User.js";
 import StudyLog from "../models/StudyLog.js";
+import StudyConfig, { DEFAULT_STUDY_TIME_CONFIG } from "../models/StudyConfig.js";
 import { calculateSRS } from "../utils/srs.js";
 import { markOnline } from "./ranking.controller.js";
 
@@ -15,6 +16,82 @@ const getUserMongoId = async (googleId) => {
     const user = await User.findOne({ googleId }).select("_id").lean();
     if (!user) throw new Error("User not found");
     return user._id;
+};
+
+const getOrCreateStudyConfig = async (userId) => {
+    const doc = await StudyConfig.findOneAndUpdate(
+        { userId },
+        { $setOnInsert: { userId, ...DEFAULT_STUDY_TIME_CONFIG } },
+        { upsert: true, new: true }
+    ).lean();
+    return {
+        easyMaxSeconds: doc.easyMaxSeconds ?? DEFAULT_STUDY_TIME_CONFIG.easyMaxSeconds,
+        goodMaxSeconds: doc.goodMaxSeconds ?? DEFAULT_STUDY_TIME_CONFIG.goodMaxSeconds,
+        hardMaxSeconds: doc.hardMaxSeconds ?? DEFAULT_STUDY_TIME_CONFIG.hardMaxSeconds,
+    };
+};
+
+// ─── GET /study/config & PUT /study/config ───────────────────────────────────
+export const getStudyConfig = async (req, res) => {
+    try {
+        const userId = await getUserMongoId(req.user.id);
+        const config = await getOrCreateStudyConfig(userId);
+        res.json({ success: true, data: config });
+    } catch (err) {
+        console.error("[study] getStudyConfig error:", err);
+        res.status(500).json({ message: err.message });
+    }
+};
+
+export const updateStudyConfig = async (req, res) => {
+    try {
+        const userId = await getUserMongoId(req.user.id);
+        const easyMaxSeconds = Number(req.body?.easyMaxSeconds);
+        const goodMaxSeconds = Number(req.body?.goodMaxSeconds);
+        const hardMaxSeconds = Number(req.body?.hardMaxSeconds);
+
+        if (
+            !Number.isFinite(easyMaxSeconds) ||
+            !Number.isFinite(goodMaxSeconds) ||
+            !Number.isFinite(hardMaxSeconds)
+        ) {
+            return res.status(400).json({ message: "Các ngưỡng thời gian phải là số hợp lệ." });
+        }
+
+        if (easyMaxSeconds < 1 || hardMaxSeconds > 300) {
+            return res.status(400).json({ message: "Ngưỡng thời gian phải nằm trong khoảng 1 đến 300 giây." });
+        }
+
+        if (!(easyMaxSeconds < goodMaxSeconds && goodMaxSeconds < hardMaxSeconds)) {
+            return res.status(400).json({
+                message: "Ngưỡng thời gian phải tăng dần: EASY < GOOD < HARD.",
+            });
+        }
+
+        const updated = await StudyConfig.findOneAndUpdate(
+            { userId },
+            {
+                $set: {
+                    easyMaxSeconds,
+                    goodMaxSeconds,
+                    hardMaxSeconds,
+                },
+            },
+            { upsert: true, new: true }
+        ).lean();
+
+        res.json({
+            success: true,
+            data: {
+                easyMaxSeconds: updated.easyMaxSeconds,
+                goodMaxSeconds: updated.goodMaxSeconds,
+                hardMaxSeconds: updated.hardMaxSeconds,
+            },
+        });
+    } catch (err) {
+        console.error("[study] updateStudyConfig error:", err);
+        res.status(500).json({ message: err.message });
+    }
 };
 
 const toUTCDay = (date = new Date()) => {
@@ -191,12 +268,14 @@ export const getGlobalStudySession = async (req, res) => {
         }
 
         const hasDue = sessionCards.some(c => c.status === "LEARNING" || c.status === "REVIEW");
+        const studyConfig = await getOrCreateStudyConfig(userId);
 
         res.json({
             data: result,
             mode: hasDue ? "srs_review" : "new_words",
             total: result.length,
-            isGlobal: true
+            isGlobal: true,
+            studyConfig,
         });
     } catch (err) {
         console.error("[study] getGlobalStudySession error:", err);
@@ -302,10 +381,13 @@ export const getStudySession = async (req, res) => {
             };
         }).filter(Boolean);
 
+        const studyConfig = await getOrCreateStudyConfig(userId);
+
         res.json({
             data: result,
             mode: "new_words",
             total: result.length,
+            studyConfig,
         });
     } catch (err) {
         console.error("[study] getStudySession error:", err);
