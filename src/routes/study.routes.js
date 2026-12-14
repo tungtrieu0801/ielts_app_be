@@ -13,6 +13,10 @@ import {
     getCardsByLevel,
     getStudyConfig,
     updateStudyConfig,
+    checkSentences,
+    getAiUsageStatus,
+    getAiConfig,
+    updateAiConfig,
 } from "../controllers/study.controller.js";
 
 const router = express.Router();
@@ -21,6 +25,10 @@ router.use(verifyToken);
 
 router.get("/config", getStudyConfig);
 router.put("/config", updateStudyConfig);
+router.get("/ai-config", getAiConfig);
+router.put("/ai-config", updateAiConfig);
+router.post("/check-sentences", checkSentences);
+router.get("/ai-usage", getAiUsageStatus);
 router.get("/stats", getStudyStats);
 router.get("/heatmap", getStreakHeatmap);
 router.get("/streak", getStreakInfo);

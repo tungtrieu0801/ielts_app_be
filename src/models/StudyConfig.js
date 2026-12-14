@@ -36,6 +36,16 @@ const studyConfigSchema = new mongoose.Schema(
             min: 3,
             max: 300,
         },
+        aiModelPriorities: {
+            type: [
+                {
+                    modelId: { type: String, required: true, trim: true },
+                    priority: { type: Number, required: true, min: 1 },
+                    enabled: { type: Boolean, default: true },
+                },
+            ],
+            default: [],
+        },
     },
     { timestamps: true }
 );

@@ -7,6 +7,8 @@ import StudyLog from "../models/StudyLog.js";
 import StudyConfig, { DEFAULT_STUDY_TIME_CONFIG } from "../models/StudyConfig.js";
 import { calculateSRS } from "../utils/srs.js";
 import { markOnline } from "./ranking.controller.js";
+import { evaluateWordSentences } from "../services/sentenceCheck.service.js";
+import { getAiUsageReport } from "../services/ai/aiRouter.service.js";
 
 const SESSION_LIMIT = 20; // max cards per session
 
@@ -1046,6 +1048,129 @@ export const getCardsByLevel = async (req, res) => {
 
     } catch (err) {
         console.error("[study] getCardsByLevel error:", err);
+        res.status(500).json({ message: err.message });
+    }
+};
+
+// ─── POST /study/check-sentences ─────────────────────────────────────────────
+export const checkSentences = async (req, res) => {
+    try {
+        const { baseWord, vietnamese, partOfSpeech, items } = req.body || {};
+
+        if (!baseWord || !Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ message: "Thiếu từ vựng hoặc danh sách câu cần kiểm tra." });
+        }
+
+        const userId = await getUserMongoId(req.user.id);
+        const studyConfig = await StudyConfig.findOne({ userId }).select("aiModelPriorities").lean();
+
+        const result = await evaluateWordSentences({
+            baseWord: String(baseWord).trim(),
+            vietnamese: String(vietnamese || "").trim(),
+            partOfSpeech: String(partOfSpeech || "").trim(),
+            items,
+            modelPriorities: studyConfig?.aiModelPriorities || [],
+        });
+
+        res.json({ success: true, data: result });
+    } catch (err) {
+        console.error("[study] checkSentences error:", err);
+        const status = err.message?.includes("Vui lòng nhập") ? 400 : 500;
+        res.status(status).json({ message: err.message || "Không thể kiểm tra câu lúc này." });
+    }
+};
+
+// ─── GET /study/ai-config & PUT /study/ai-config ─────────────────────────────
+export const getAiConfig = async (req, res) => {
+    try {
+        const userId = await getUserMongoId(req.user.id);
+        const studyConfig = await StudyConfig.findOne({ userId }).select("aiModelPriorities").lean();
+        const savedPriorities = studyConfig?.aiModelPriorities || [];
+        const report = await getAiUsageReport(savedPriorities);
+        res.json({
+            success: true,
+            data: {
+                ...report,
+                hasCustomPriorities: savedPriorities.length > 0,
+            },
+        });
+    } catch (err) {
+        console.error("[study] getAiConfig error:", err);
+        res.status(500).json({ message: err.message });
+    }
+};
+
+export const updateAiConfig = async (req, res) => {
+    try {
+        const userId = await getUserMongoId(req.user.id);
+        const rawPriorities = req.body?.priorities;
+
+        if (!Array.isArray(rawPriorities)) {
+            return res.status(400).json({ message: "Danh sách thứ tự ưu tiên không hợp lệ." });
+        }
+
+        const normalized = [];
+        const seenModels = new Set();
+        const seenPriorities = new Set();
+
+        for (const item of rawPriorities) {
+            const modelId = String(item?.modelId || "").trim();
+            const priority = Number(item?.priority);
+            const enabled = item?.enabled !== false;
+
+            if (!modelId || seenModels.has(modelId)) {
+                return res.status(400).json({ message: "Danh sách model chứa mục trống hoặc trùng lặp." });
+            }
+            if (!Number.isInteger(priority) || priority < 1 || priority > 99) {
+                return res.status(400).json({ message: "Thứ tự ưu tiên phải là số nguyên từ 1 đến 99." });
+            }
+            if (seenPriorities.has(priority)) {
+                return res.status(400).json({ message: `Số thứ tự ưu tiên ${priority} bị trùng. Mỗi model cần một số thứ tự riêng.` });
+            }
+
+            seenModels.add(modelId);
+            seenPriorities.add(priority);
+            normalized.push({ modelId, priority, enabled });
+        }
+
+        if (normalized.length > 0 && !normalized.some((m) => m.enabled)) {
+            return res.status(400).json({ message: "Phải bật ít nhất 1 model AI." });
+        }
+
+        normalized.sort((a, b) => a.priority - b.priority);
+
+        const updated = await StudyConfig.findOneAndUpdate(
+            { userId },
+            {
+                $setOnInsert: { userId, ...DEFAULT_STUDY_TIME_CONFIG },
+                $set: { aiModelPriorities: normalized },
+            },
+            { upsert: true, new: true }
+        ).lean();
+
+        const report = await getAiUsageReport(updated?.aiModelPriorities || []);
+        res.json({
+            success: true,
+            data: {
+                ...report,
+                hasCustomPriorities: (updated?.aiModelPriorities || []).length > 0,
+            },
+        });
+    } catch (err) {
+        console.error("[study] updateAiConfig error:", err);
+        res.status(500).json({ message: err.message });
+    }
+};
+
+// ─── GET /study/ai-usage ─────────────────────────────────────────────────────
+export const getAiUsageStatus = async (req, res) => {
+    try {
+        const userId = await getUserMongoId(req.user.id);
+        const studyConfig = await StudyConfig.findOne({ userId }).select("aiModelPriorities").lean();
+        const report = await getAiUsageReport(studyConfig?.aiModelPriorities || []);
+        res.json({ success: true, data: report });
+    } catch (err) {
+        console.error("[study] getAiUsageStatus error:", err);
         res.status(500).json({ message: err.message });
     }
 };
